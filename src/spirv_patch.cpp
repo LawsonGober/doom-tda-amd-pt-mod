@@ -28,9 +28,13 @@ constexpr uint32_t kRayFlagOpaque = 0x01u;
 constexpr uint32_t kRayFlagNoOpaque = 0x02u;
 constexpr uint32_t kRayFlagTerminateOnFirstHit = 0x04u;
 constexpr uint32_t kRayFlagSkipClosestHit = 0x08u;
+constexpr uint32_t kRayFlagCullBackFace = 0x10u;
+constexpr uint32_t kRayFlagCullFrontFace = 0x20u;
 constexpr uint32_t kRayFlagCullOpaque = 0x40u;
 constexpr uint32_t kRayFlagCullNoOpaque = 0x80u;
+constexpr uint32_t kRayFlagSkipTriangles = 0x100u;
 constexpr uint32_t kRayFlagAnyCullOpacity = kRayFlagCullOpaque | kRayFlagCullNoOpaque;
+constexpr uint32_t kRayFlagConflictBackFace = kRayFlagCullFrontFace | kRayFlagSkipTriangles;
 
 inline uint32_t MakeWord(uint16_t word_count, uint16_t opcode) {
     return (static_cast<uint32_t>(word_count) << 16) | static_cast<uint32_t>(opcode);
@@ -47,15 +51,21 @@ bool HasAnySpirvPatchEnabled(const SpirvInfo& info, const ModConfig& cfg) {
         return cfg.rgen_force_opaque_bounces ||
                cfg.rgen_terminate_first_hit_translucent ||
                cfg.rgen_skip_translucent_rays ||
+               cfg.rgen_cull_backface ||
                cfg.rgen_translucent_max_dist > 0.0f ||
                cfg.rgen_bounce_max_dist > 0.0f ||
+               cfg.rgen_secondary_bounce_max_dist > 0.0f ||
                cfg.rgen_max_trace_calls > 0;
     }
     if (info.is_closesthit) {
-        return cfg.rchit_rq_force_opaque;
+        return cfg.rchit_rq_force_opaque ||
+               cfg.rchit_rq_cull_backface ||
+               cfg.rchit_rq_max_dist > 0.0f;
     }
     if (info.is_compute && info.IsRayTracingRelated()) {
-        return cfg.comp_rq_force_opaque;
+        return cfg.comp_rq_force_opaque ||
+               cfg.comp_rq_cull_backface ||
+               cfg.comp_rq_max_dist > 0.0f;
     }
     return false;
 }
@@ -184,12 +194,13 @@ SpirvPatchStats PatchSpirvModule(const uint32_t* code,
         return cid;
     };
 
-    // Helper: safely apply OpaqueKHR (0x01) + extra non-opacity bits (e.g. TerminateOnFirstHit 0x04)
-    // while strictly honoring Vulkan's mutual exclusion of {Opaque, NoOpaque, CullOpaque, CullNoOpaque}.
+    // Helper: safely apply OpaqueKHR (0x01), CullBackFace (0x10), and extra bits (e.g. TerminateOnFirstHit 0x04)
+    // while strictly honoring Vulkan's mutual exclusion rules for opacity and face-culling flags.
     auto emit_safe_flags_patch = [&](uint32_t flags_id,
                                      bool has_const,
                                      uint32_t const_val,
                                      bool want_opaque,
+                                     bool want_cull_backface,
                                      uint32_t extra_or_bits,
                                      std::vector<uint32_t>& out_words,
                                      bool* out_changed) -> uint32_t {
@@ -198,6 +209,9 @@ SpirvPatchStats PatchSpirvModule(const uint32_t* code,
             uint32_t nf = const_val | extra_or_bits;
             if (want_opaque && (const_val & kRayFlagAnyCullOpacity) == 0) {
                 nf = (nf & ~kRayFlagNoOpaque) | kRayFlagOpaque;
+            }
+            if (want_cull_backface && (const_val & kRayFlagConflictBackFace) == 0) {
+                nf |= kRayFlagCullBackFace;
             }
             if (nf == const_val) return flags_id;
             *out_changed = true;
@@ -208,7 +222,6 @@ SpirvPatchStats PatchSpirvModule(const uint32_t* code,
         uint32_t cur = flags_id;
 
         if (want_opaque) {
-            // Only replace NoOpaque/None with Opaque when neither CullOpaque nor CullNoOpaque is set at runtime
             uint32_t b_tid = ensure_bool_type();
             uint32_t c_cull_mask = get_u32_const(kRayFlagAnyCullOpacity);
             uint32_t c_zero = get_u32_const(0u);
@@ -255,6 +268,45 @@ SpirvPatchStats PatchSpirvModule(const uint32_t* code,
             *out_changed = true;
         }
 
+        if (want_cull_backface) {
+            uint32_t b_tid = ensure_bool_type();
+            uint32_t c_conflict = get_u32_const(kRayFlagConflictBackFace);
+            uint32_t c_zero = get_u32_const(0u);
+            uint32_t c_bf = get_u32_const(kRayFlagCullBackFace);
+
+            uint32_t has_conf = next_id++;
+            out_words.push_back(MakeWord(5, kOpBitwiseAnd));
+            out_words.push_back(tid);
+            out_words.push_back(has_conf);
+            out_words.push_back(cur);
+            out_words.push_back(c_conflict);
+
+            uint32_t no_conf = next_id++;
+            out_words.push_back(MakeWord(5, kOpIEqual));
+            out_words.push_back(b_tid);
+            out_words.push_back(no_conf);
+            out_words.push_back(has_conf);
+            out_words.push_back(c_zero);
+
+            uint32_t with_bf = next_id++;
+            out_words.push_back(MakeWord(5, kOpBitwiseOr));
+            out_words.push_back(tid);
+            out_words.push_back(with_bf);
+            out_words.push_back(cur);
+            out_words.push_back(c_bf);
+
+            uint32_t selected = next_id++;
+            out_words.push_back(MakeWord(6, kOpSelect));
+            out_words.push_back(tid);
+            out_words.push_back(selected);
+            out_words.push_back(no_conf);
+            out_words.push_back(with_bf);
+            out_words.push_back(cur);
+
+            cur = selected;
+            *out_changed = true;
+        }
+
         if (extra_or_bits != 0) {
             uint32_t c_extra = get_u32_const(extra_or_bits);
             uint32_t ored = next_id++;
@@ -270,11 +322,34 @@ SpirvPatchStats PatchSpirvModule(const uint32_t* code,
         return cur;
     };
 
+    auto emit_tmax_clamp = [&](uint32_t tmax_id, float clamp_dist, std::vector<uint32_t>& out_words) -> uint32_t {
+        uint32_t b_tid = ensure_bool_type();
+        uint32_t f_tid = ensure_f32_type();
+        uint32_t max_cid = get_f32_const(clamp_dist);
+        uint32_t cmp_id = next_id++;
+        uint32_t sel_id = next_id++;
+
+        out_words.push_back(MakeWord(5, kOpFOrdLessThan));
+        out_words.push_back(b_tid);
+        out_words.push_back(cmp_id);
+        out_words.push_back(tmax_id);
+        out_words.push_back(max_cid);
+
+        out_words.push_back(MakeWord(6, kOpSelect));
+        out_words.push_back(f_tid);
+        out_words.push_back(sel_id);
+        out_words.push_back(cmp_id);
+        out_words.push_back(tmax_id);
+        out_words.push_back(max_cid);
+        return sel_id;
+    };
+
     // Pass 2: Rewrite function section
     std::vector<uint32_t> func_words;
     func_words.reserve((word_count - first_func_pos) + 128);
 
     uint32_t trace_call_idx = 0;
+    uint32_t bounce_call_idx = 0;
     pos = first_func_pos;
     while (pos < word_count) {
         uint32_t hdr = code[pos];
@@ -300,7 +375,7 @@ SpirvPatchStats PatchSpirvModule(const uint32_t* code,
 
             bool skip_this_ray = false;
 
-            // 1. Multi-bounce cap (e.g., trim bounces 2-3 in 11-call rgen)
+            // 1. Multi-bounce cap
             if (cfg.rgen_max_trace_calls > 0 &&
                 static_cast<int>(trace_call_idx) >= cfg.rgen_max_trace_calls) {
                 skip_this_ray = true;
@@ -314,20 +389,20 @@ SpirvPatchStats PatchSpirvModule(const uint32_t* code,
             }
 
             if (skip_this_ray) {
-                // Setting Tmax = 0.0f makes Tmax < Tmin (or zero-length), causing instant miss in HW BVH
                 inst[10] = get_f32_const(0.0f);
                 stats.modified = true;
             } else {
-                // 3. RayFlags patches (mutually exclusive opacity bits preserved)
+                // 3. RayFlags patches
                 bool want_opaque = cfg.rgen_force_opaque_bounces && !is_cull_opaque;
+                bool want_bf = cfg.rgen_cull_backface && !is_cull_opaque;
                 uint32_t extra_or = (cfg.rgen_terminate_first_hit_translucent && (is_cull_opaque || is_skip_chit))
                                         ? kRayFlagTerminateOnFirstHit
                                         : 0u;
 
-                if (want_opaque || extra_or != 0) {
+                if (want_opaque || want_bf || extra_or != 0) {
                     bool changed = false;
                     inst[2] = emit_safe_flags_patch(flags_id, has_const_flags, const_flags,
-                                                    want_opaque, extra_or, func_words, &changed);
+                                                    want_opaque, want_bf, extra_or, func_words, &changed);
                     if (changed) {
                         if (want_opaque) stats.trace_rays_opaque_patched++;
                         if (extra_or != 0) stats.trace_rays_firsthit_patched++;
@@ -335,35 +410,20 @@ SpirvPatchStats PatchSpirvModule(const uint32_t* code,
                     }
                 }
 
-                // 4. Tmax distance clamping (separate limits for translucent vs bounce rays)
+                // 4. Tmax distance clamping (separate limits for translucent, primary bounce, secondary bounces)
                 float clamp_dist = 0.0f;
                 if (is_cull_opaque && cfg.rgen_translucent_max_dist > 0.0f) {
                     clamp_dist = cfg.rgen_translucent_max_dist;
-                } else if (!is_cull_opaque && cfg.rgen_bounce_max_dist > 0.0f) {
-                    clamp_dist = cfg.rgen_bounce_max_dist;
+                } else if (!is_cull_opaque) {
+                    if (bounce_call_idx >= 1 && cfg.rgen_secondary_bounce_max_dist > 0.0f) {
+                        clamp_dist = cfg.rgen_secondary_bounce_max_dist;
+                    } else if (cfg.rgen_bounce_max_dist > 0.0f) {
+                        clamp_dist = cfg.rgen_bounce_max_dist;
+                    }
                 }
 
                 if (clamp_dist > 0.0f) {
-                    uint32_t b_tid = ensure_bool_type();
-                    uint32_t f_tid = ensure_f32_type();
-                    uint32_t max_cid = get_f32_const(clamp_dist);
-                    uint32_t cmp_id = next_id++;
-                    uint32_t sel_id = next_id++;
-
-                    func_words.push_back(MakeWord(5, kOpFOrdLessThan));
-                    func_words.push_back(b_tid);
-                    func_words.push_back(cmp_id);
-                    func_words.push_back(tmax_id);
-                    func_words.push_back(max_cid);
-
-                    func_words.push_back(MakeWord(6, kOpSelect));
-                    func_words.push_back(f_tid);
-                    func_words.push_back(sel_id);
-                    func_words.push_back(cmp_id);
-                    func_words.push_back(tmax_id);
-                    func_words.push_back(max_cid);
-
-                    inst[10] = sel_id;
+                    inst[10] = emit_tmax_clamp(tmax_id, clamp_dist, func_words);
                     stats.trace_rays_tmax_clamped++;
                     stats.modified = true;
                 }
@@ -371,27 +431,39 @@ SpirvPatchStats PatchSpirvModule(const uint32_t* code,
 
             func_words.insert(func_words.end(), inst, inst + 12);
             trace_call_idx++;
+            if (!is_cull_opaque) bounce_call_idx++;
             pos += cnt;
             continue;
         }
 
         if (op == kOpRayQueryInitializeKHR && cnt == 9 &&
-            ((info.is_closesthit && cfg.rchit_rq_force_opaque) ||
-             (info.is_compute && info.IsRayTracingRelated() && cfg.comp_rq_force_opaque))) {
+            (info.is_closesthit || (info.is_compute && info.IsRayTracingRelated()))) {
             uint32_t inst[9];
             std::memcpy(inst, &code[pos], sizeof(inst));
 
-            uint32_t flags_id = inst[3];
-            auto fit = u32_const_val.find(flags_id);
-            bool has_const = (fit != u32_const_val.end());
-            uint32_t const_val = has_const ? fit->second : 0u;
-            uint32_t extra_or = info.is_closesthit ? kRayFlagTerminateOnFirstHit : 0u;
+            bool want_opaque = info.is_closesthit ? cfg.rchit_rq_force_opaque : cfg.comp_rq_force_opaque;
+            bool want_bf = info.is_closesthit ? cfg.rchit_rq_cull_backface : cfg.comp_rq_cull_backface;
+            uint32_t extra_or = (info.is_closesthit && cfg.rchit_rq_force_opaque) ? kRayFlagTerminateOnFirstHit : 0u;
+            float clamp_dist = info.is_closesthit ? cfg.rchit_rq_max_dist : cfg.comp_rq_max_dist;
 
-            bool changed = false;
-            inst[3] = emit_safe_flags_patch(flags_id, has_const, const_val,
-                                            true, extra_or, func_words, &changed);
-            if (changed) {
-                stats.rayquery_flags_patched++;
+            if (want_opaque || want_bf || extra_or != 0) {
+                uint32_t flags_id = inst[3];
+                auto fit = u32_const_val.find(flags_id);
+                bool has_const = (fit != u32_const_val.end());
+                uint32_t const_val = has_const ? fit->second : 0u;
+
+                bool changed = false;
+                inst[3] = emit_safe_flags_patch(flags_id, has_const, const_val,
+                                                want_opaque, want_bf, extra_or, func_words, &changed);
+                if (changed) {
+                    stats.rayquery_flags_patched++;
+                    stats.modified = true;
+                }
+            }
+
+            if (clamp_dist > 0.0f) {
+                inst[8] = emit_tmax_clamp(inst[8], clamp_dist, func_words);
+                stats.trace_rays_tmax_clamped++;
                 stats.modified = true;
             }
 

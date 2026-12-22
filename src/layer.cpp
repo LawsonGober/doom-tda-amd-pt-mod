@@ -778,6 +778,11 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateComputePipelines(
             bool match = (g_cfg.force_wave32_compute == 1 && info.IsRayTracingRelated()) ||
                          (g_cfg.force_wave32_compute >= 2);
             if (!match) continue;
+            if (!g_cfg.wave32_blocklist.empty() &&
+                g_cfg.wave32_blocklist.find(info.hash_hex) != std::string::npos) {
+                g_log.Log(1, "[amd_pt] Skipping Wave32 on blocklisted compute shader %s", info.hash_hex.c_str());
+                continue;
+            }
             if (info.op_subgroup_count > 0 || info.cap_subgroup_ballot || info.cap_group_non_uniform) continue;
 
             uint32_t wg_threads = info.local_size_x * info.local_size_y * info.local_size_z;
@@ -1090,6 +1095,15 @@ VKAPI_ATTR void VKAPI_CALL Hook_vkCmdTraceRaysKHR(
     uint32_t depth) {
     auto dev = GetDevice(commandBuffer);
     if (!dev || !dev->CmdTraceRaysKHR) return;
+
+    // Optional temporal half-rate for the low-res SHaRC/GI cache pass (e.g. 512x288)
+    if (g_cfg.enabled && !g_cfg.passthrough_mode && g_cfg.lowres_rt_frame_skip > 1 &&
+        width >= 128 && width <= 640 && height >= 128 && height <= 360 && depth == 1) {
+        uint64_t fid = dev->active_frame_id.load(std::memory_order_relaxed);
+        if ((fid % static_cast<uint64_t>(g_cfg.lowres_rt_frame_skip)) != 0) {
+            return;
+        }
+    }
 
     ActiveTimestampSpan span;
     if (dev->benchmark.IsProfilingActive()) {

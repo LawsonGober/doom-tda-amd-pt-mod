@@ -30,18 +30,28 @@ struct ModConfig {
     bool capture_screenshot = true;
     bool audio_feedback = true;
 
-    // [patches] (Phase 2 modular AMD optimizations - all independent for controlled A/B tests)
+    // [patches] (Phase 2 & 3 modular AMD optimizations - all independent for controlled A/B tests)
     // 0 = off, 1 = RayQuery compute shaders (subgroupOps==0), 2 = ALL compute shaders (subgroupOps==0)
     int force_wave32_compute = 0;
+    // Comma-separated 16-hex shader hashes to exclude from Wave32 forcing (e.g. "d894694b33277969")
+    std::string wave32_blocklist;
     // SPIR-V RayFlags / Tmax patches
     bool rgen_force_opaque_bounces = false;
     bool rgen_terminate_first_hit_translucent = false;
     bool rgen_skip_translucent_rays = false;
+    bool rgen_cull_backface = false;
     float rgen_translucent_max_dist = 0.0f;
     float rgen_bounce_max_dist = 0.0f;
+    float rgen_secondary_bounce_max_dist = 0.0f;
     int rgen_max_trace_calls = 0;
     bool rchit_rq_force_opaque = false;
+    bool rchit_rq_cull_backface = false;
+    float rchit_rq_max_dist = 0.0f;
     bool comp_rq_force_opaque = false;
+    bool comp_rq_cull_backface = false;
+    float comp_rq_max_dist = 0.0f;
+    // Temporal rate divider for low-res SHaRC/GI TraceRays pass (<= 640x360, e.g. 512x288): 0/1 = every frame, 2 = half-rate
+    int lowres_rt_frame_skip = 0;
 
     // Paths & metadata
     std::string config_path;

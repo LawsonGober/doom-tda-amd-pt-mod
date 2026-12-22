@@ -40,11 +40,30 @@ int main(int argc, char** argv) {
     } else if (preset == "all") {
         cfg.rgen_force_opaque_bounces = true;
         cfg.rgen_terminate_first_hit_translucent = true;
+        cfg.rgen_cull_backface = true;
         cfg.rgen_translucent_max_dist = 15.0f;
-        cfg.rgen_bounce_max_dist = 45.0f;
+        cfg.rgen_bounce_max_dist = 25.0f;
+        cfg.rgen_secondary_bounce_max_dist = 12.0f;
         cfg.rgen_max_trace_calls = 5;
         cfg.rchit_rq_force_opaque = true;
+        cfg.rchit_rq_cull_backface = true;
+        cfg.rchit_rq_max_dist = 25.0f;
         cfg.comp_rq_force_opaque = true;
+        cfg.comp_rq_cull_backface = true;
+        cfg.comp_rq_max_dist = 30.0f;
+    } else if (preset == "p3_aggressive") {
+        cfg.rgen_force_opaque_bounces = true;
+        cfg.rgen_terminate_first_hit_translucent = true;
+        cfg.rgen_cull_backface = true;
+        cfg.rgen_bounce_max_dist = 18.0f;
+        cfg.rgen_secondary_bounce_max_dist = 8.0f;
+        cfg.rgen_max_trace_calls = 1;
+        cfg.rchit_rq_force_opaque = true;
+        cfg.rchit_rq_cull_backface = true;
+        cfg.rchit_rq_max_dist = 18.0f;
+        cfg.comp_rq_force_opaque = true;
+        cfg.comp_rq_cull_backface = true;
+        cfg.comp_rq_max_dist = 20.0f;
     } else {
         std::cerr << "Unknown preset: " << preset << "\n";
         return 1;
