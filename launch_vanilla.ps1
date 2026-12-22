@@ -1,0 +1,21 @@
+param(
+    [string]$GameDir = "L:\DOOM - The Dark Ages"
+)
+
+$ErrorActionPreference = "Stop"
+$exe = Join-Path $GameDir "DOOMTheDarkAges.exe"
+if (-not (Test-Path $exe)) {
+    throw "Game executable not found: $exe"
+}
+
+# Ensure our Vulkan layer env vars are completely unset
+Remove-Item Env:VK_ADD_LAYER_PATH -ErrorAction SilentlyContinue
+Remove-Item Env:VK_INSTANCE_LAYERS -ErrorAction SilentlyContinue
+Remove-Item Env:AMD_PT_MOD_CONFIG -ErrorAction SilentlyContinue
+Remove-Item Env:AMD_PT_MOD_OUT -ErrorAction SilentlyContinue
+Remove-Item Env:AMD_PT_MOD_LABEL -ErrorAction SilentlyContinue
+Remove-Item Env:AMD_PT_MOD_PASSTHROUGH -ErrorAction SilentlyContinue
+Remove-Item Env:AMD_PT_MOD_NODUMP -ErrorAction SilentlyContinue
+
+Write-Host "Launching DOOM: The Dark Ages VANILLA (AMD PT Mod Layer NOT loaded)..." -ForegroundColor Yellow
+Start-Process -FilePath $exe -WorkingDirectory $GameDir

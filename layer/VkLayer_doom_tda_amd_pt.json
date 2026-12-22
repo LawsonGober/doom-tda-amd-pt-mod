@@ -1,0 +1,16 @@
+{
+  "file_format_version": "1.2.1",
+  "layer": {
+    "name": "VK_LAYER_DOOMTDA_AMD_PT",
+    "type": "GLOBAL",
+    "library_path": ".\\VkLayer_doom_tda_amd_pt.dll",
+    "api_version": "1.4.370",
+    "implementation_version": "1",
+    "description": "DOOM: The Dark Ages AMD Path Tracing Profiler, Dumper, and Optimizer Layer",
+    "functions": {
+      "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion",
+      "vkGetInstanceProcAddr": "vkGetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "vkGetDeviceProcAddr"
+    }
+  }
+}

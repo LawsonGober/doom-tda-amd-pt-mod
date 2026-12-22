@@ -1,0 +1,20 @@
+# Portable toolchain & Python env
+.toolchain/
+.venv/
+
+# Build outputs
+build/
+dist/*.dll
+dist/*.pdb
+
+# Runtime outputs & dumps
+dumps/
+benchmarks/
+logs/
+*.log
+*.spv
+
+# OS / IDE
+.vs/
+.vscode/
+Thumbs.db
