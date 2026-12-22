@@ -151,11 +151,15 @@ ModConfig LoadConfig() {
                 else if (key == "capture_screenshot") cfg.capture_screenshot = ParseBool(val);
                 else if (key == "audio_feedback") cfg.audio_feedback = ParseBool(val);
             } else if (section == "patches") {
-                if (key == "force_wave32_rt") cfg.force_wave32_rt = ParseBool(val);
-                else if (key == "force_wave32_compute") cfg.force_wave32_compute = ParseBool(val);
-                else if (key == "alpha_anyhit_cull_distance") cfg.alpha_anyhit_cull_distance = ParseFloat(val, 0.0f);
-                else if (key == "glossy_roughness_cutoff") cfg.glossy_roughness_cutoff = ParseFloat(val, 1.0f);
-                else if (key == "max_tlas_instances") cfg.max_tlas_instances = static_cast<uint32_t>(std::max(0, ParseInt(val, 0)));
+                if (key == "force_wave32_compute") cfg.force_wave32_compute = ParseInt(val, 0);
+                else if (key == "rgen_force_opaque_bounces") cfg.rgen_force_opaque_bounces = ParseBool(val);
+                else if (key == "rgen_terminate_first_hit_translucent") cfg.rgen_terminate_first_hit_translucent = ParseBool(val);
+                else if (key == "rgen_skip_translucent_rays") cfg.rgen_skip_translucent_rays = ParseBool(val);
+                else if (key == "rgen_translucent_max_dist") cfg.rgen_translucent_max_dist = std::max(0.0f, ParseFloat(val, 0.0f));
+                else if (key == "rgen_bounce_max_dist") cfg.rgen_bounce_max_dist = std::max(0.0f, ParseFloat(val, 0.0f));
+                else if (key == "rgen_max_trace_calls") cfg.rgen_max_trace_calls = std::max(0, ParseInt(val, 0));
+                else if (key == "rchit_rq_force_opaque") cfg.rchit_rq_force_opaque = ParseBool(val);
+                else if (key == "comp_rq_force_opaque") cfg.comp_rq_force_opaque = ParseBool(val);
             }
         }
     }
@@ -179,9 +183,15 @@ ModConfig LoadConfig() {
     canonical << cfg.enabled << "|" << cfg.passthrough_mode << "|"
               << cfg.enable_gpu_timestamps << "|" << cfg.profile_all_compute << "|"
               << cfg.warmup_frames << "|" << cfg.measure_frames << "|"
-              << cfg.force_wave32_rt << "|" << cfg.force_wave32_compute << "|"
-              << cfg.alpha_anyhit_cull_distance << "|" << cfg.glossy_roughness_cutoff << "|"
-              << cfg.max_tlas_instances;
+              << cfg.force_wave32_compute << "|"
+              << cfg.rgen_force_opaque_bounces << "|"
+              << cfg.rgen_terminate_first_hit_translucent << "|"
+              << cfg.rgen_skip_translucent_rays << "|"
+              << cfg.rgen_translucent_max_dist << "|"
+              << cfg.rgen_bounce_max_dist << "|"
+              << cfg.rgen_max_trace_calls << "|"
+              << cfg.rchit_rq_force_opaque << "|"
+              << cfg.comp_rq_force_opaque;
     std::string canon_str = canonical.str();
     cfg.config_hash = Hex64(Fnv1a64(canon_str.data(), canon_str.size()));
 

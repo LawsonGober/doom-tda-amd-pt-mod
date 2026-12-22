@@ -1,6 +1,7 @@
 #include "benchmark.h"
 #include "config.h"
 #include "spirv_inspect.h"
+#include "spirv_patch.h"
 
 #include <windows.h>
 
@@ -88,6 +89,7 @@ struct InstanceData {
     PFN_vkGetInstanceProcAddr next_gipa = nullptr;
     PFN_vkDestroyInstance DestroyInstance = nullptr;
     PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties = nullptr;
+    PFN_vkGetPhysicalDeviceProperties2 GetPhysicalDeviceProperties2 = nullptr;
     PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties = nullptr;
 };
 
@@ -139,6 +141,9 @@ struct DeviceData {
     VkPhysicalDevice physical_device = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties props{};
     std::vector<uint32_t> qf_timestamp_bits;
+    bool supports_wave32_compute = false;
+    bool device_has_subgroup_size_control = false;
+    uint32_t required_subgroup_stages = 0;
 
     PFN_vkGetDeviceProcAddr next_gdpa = nullptr;
     PFN_vkDestroyDevice DestroyDevice = nullptr;
@@ -368,6 +373,8 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateInstance(
     data->DestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(next_gipa(*pInstance, "vkDestroyInstance"));
     data->GetPhysicalDeviceProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
         next_gipa(*pInstance, "vkGetPhysicalDeviceProperties"));
+    data->GetPhysicalDeviceProperties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+        next_gipa(*pInstance, "vkGetPhysicalDeviceProperties2"));
     data->GetPhysicalDeviceQueueFamilyProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
         next_gipa(*pInstance, "vkGetPhysicalDeviceQueueFamilyProperties"));
 
@@ -428,8 +435,35 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateDevice(
 
     VkPhysicalDeviceProperties props{};
     std::vector<uint32_t> qf_ts_bits;
+    bool supports_wave32_comp = false;
+    uint32_t req_sg_stages = 0;
     if (inst && inst->GetPhysicalDeviceProperties) {
         inst->GetPhysicalDeviceProperties(physicalDevice, &props);
+    }
+    if (inst && inst->GetPhysicalDeviceProperties2 && props.apiVersion >= VK_API_VERSION_1_3) {
+        VkPhysicalDeviceVulkan13Properties props13{};
+        props13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES;
+        VkPhysicalDeviceProperties2 props2{};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props2.pNext = &props13;
+        inst->GetPhysicalDeviceProperties2(physicalDevice, &props2);
+        req_sg_stages = props13.requiredSubgroupSizeStages;
+        supports_wave32_comp = ((req_sg_stages & VK_SHADER_STAGE_COMPUTE_BIT) != 0) &&
+                               (props13.minSubgroupSize <= 32u) &&
+                               (props13.maxSubgroupSize >= 32u);
+    }
+
+    // Check if the application enabled subgroupSizeControl on this VkDevice
+    bool dev_has_sg_ctrl = false;
+    for (const auto* p = reinterpret_cast<const VkBaseInStructure*>(pCreateInfo->pNext);
+         p != nullptr; p = p->pNext) {
+        if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
+            const auto* f13 = reinterpret_cast<const VkPhysicalDeviceVulkan13Features*>(p);
+            if (f13->subgroupSizeControl) dev_has_sg_ctrl = true;
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES) {
+            const auto* fsg = reinterpret_cast<const VkPhysicalDeviceSubgroupSizeControlFeatures*>(p);
+            if (fsg->subgroupSizeControl) dev_has_sg_ctrl = true;
+        }
     }
     if (inst && inst->GetPhysicalDeviceQueueFamilyProperties) {
         uint32_t qf_count = 0;
@@ -452,6 +486,9 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateDevice(
     dev->physical_device = physicalDevice;
     dev->props = props;
     dev->qf_timestamp_bits = std::move(qf_ts_bits);
+    dev->supports_wave32_compute = supports_wave32_comp;
+    dev->device_has_subgroup_size_control = dev_has_sg_ctrl;
+    dev->required_subgroup_stages = req_sg_stages;
     dev->next_gdpa = next_gdpa;
 
     auto load = [&](const char* name) { return next_gdpa(*pDevice, name); };
@@ -521,9 +558,12 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateDevice(
         g_devices[DispatchKey(*pDevice)] = dev;
     }
 
-    g_log.Log(1, "[amd_pt] vkCreateDevice succeeded: GPU='%s' driver=%u tsPeriod=%.3fns queryPools=%d",
+    g_log.Log(1, "[amd_pt] vkCreateDevice succeeded: GPU='%s' driver=%u tsPeriod=%.3fns queryPools=%d wave32Comp=%d(devFeat=%d stages=0x%x)",
               props.deviceName, props.driverVersion, props.limits.timestampPeriod,
-              dev->query_pools_ready ? 1 : 0);
+              dev->query_pools_ready ? 1 : 0,
+              dev->supports_wave32_compute ? 1 : 0,
+              dev->device_has_subgroup_size_control ? 1 : 0,
+              dev->required_subgroup_stages);
     return VK_SUCCESS;
 }
 
@@ -569,13 +609,42 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateShaderModule(
     auto dev = GetDevice(device);
     if (!dev || !dev->CreateShaderModule) return VK_ERROR_INITIALIZATION_FAILED;
 
-    VkResult res = dev->CreateShaderModule(device, pCreateInfo, pAllocator, pShaderModule);
-    if (res != VK_SUCCESS || !g_cfg.enabled || g_cfg.passthrough_mode || !pCreateInfo || !pCreateInfo->pCode) {
-        return res;
+    if (!g_cfg.enabled || g_cfg.passthrough_mode || !pCreateInfo || !pCreateInfo->pCode) {
+        return dev->CreateShaderModule(device, pCreateInfo, pAllocator, pShaderModule);
     }
 
     SpirvInfo info = InspectSpirv(pCreateInfo->pCode, pCreateInfo->codeSize);
-    if (!info.valid) return res;
+
+    std::vector<uint32_t> patched_words;
+    SpirvPatchStats pstats;
+    VkShaderModuleCreateInfo effective_ci = *pCreateInfo;
+    if (info.valid) {
+        pstats = PatchSpirvModule(pCreateInfo->pCode, pCreateInfo->codeSize, info, g_cfg, patched_words);
+        if (pstats.modified && !patched_words.empty()) {
+            effective_ci.codeSize = patched_words.size() * sizeof(uint32_t);
+            effective_ci.pCode = patched_words.data();
+        }
+    }
+
+    VkResult res = dev->CreateShaderModule(device, &effective_ci, pAllocator, pShaderModule);
+    if (res != VK_SUCCESS && pstats.modified) {
+        // Safety fallback: if patched shader ever fails creation, retry with untouched original SPIR-V
+        g_log.Log(0, "[amd_pt] WARNING: Patched shader %s_%s failed CreateShaderModule (res=%d); falling back to original.",
+                  info.primary_stage_tag.c_str(), info.hash_hex.c_str(), static_cast<int>(res));
+        res = dev->CreateShaderModule(device, pCreateInfo, pAllocator, pShaderModule);
+        pstats.modified = false;
+    }
+    if (res != VK_SUCCESS || !info.valid) {
+        return res;
+    }
+
+    if (pstats.modified) {
+        g_log.Log(1, "[amd_pt] Patched %s_%s: opaque=%u firstHit=%u skipTransl=%u clampTmax=%u skipBounce=%u rqFlags=%u",
+                  info.primary_stage_tag.c_str(), info.hash_hex.c_str(),
+                  pstats.trace_rays_opaque_patched, pstats.trace_rays_firsthit_patched,
+                  pstats.trace_rays_translucent_skipped, pstats.trace_rays_tmax_clamped,
+                  pstats.trace_rays_bounce_skipped, pstats.rayquery_flags_patched);
+    }
 
     bool should_dump = g_cfg.dump_all_shaders ||
                        (g_cfg.dump_rt_shaders && info.IsRayTracingRelated()) ||
@@ -688,7 +757,64 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateComputePipelines(
     auto dev = GetDevice(device);
     if (!dev || !dev->CreateComputePipelines) return VK_ERROR_INITIALIZATION_FAILED;
 
-    VkResult res = dev->CreateComputePipelines(device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
+    // Optional lossless Wave32 subgroup size forcing on eligible compute shaders
+    const VkComputePipelineCreateInfo* effective_infos = pCreateInfos;
+    std::vector<VkComputePipelineCreateInfo> patched_infos;
+    std::vector<VkPipelineShaderStageRequiredSubgroupSizeCreateInfo> sg_infos;
+    uint32_t wave32_patched = 0;
+
+    if (g_cfg.enabled && !g_cfg.passthrough_mode && g_cfg.force_wave32_compute > 0 &&
+        dev->supports_wave32_compute && dev->device_has_subgroup_size_control &&
+        createInfoCount > 0 && pCreateInfos) {
+        patched_infos.assign(pCreateInfos, pCreateInfos + createInfoCount);
+        sg_infos.resize(createInfoCount);
+
+        std::shared_lock<std::shared_mutex> lk(dev->res_mu);
+        for (uint32_t i = 0; i < createInfoCount; ++i) {
+            auto it = dev->shader_modules.find(patched_infos[i].stage.module);
+            if (it == dev->shader_modules.end()) continue;
+            const auto& info = it->second.info;
+
+            bool match = (g_cfg.force_wave32_compute == 1 && info.IsRayTracingRelated()) ||
+                         (g_cfg.force_wave32_compute >= 2);
+            if (!match) continue;
+            if (info.op_subgroup_count > 0 || info.cap_subgroup_ballot || info.cap_group_non_uniform) continue;
+
+            uint32_t wg_threads = info.local_size_x * info.local_size_y * info.local_size_z;
+            if (wg_threads == 0 || (wg_threads % 32u) != 0) continue;
+
+            // Skip if stage already specifies required subgroup size
+            bool already_has_sg = false;
+            for (const auto* p = reinterpret_cast<const VkBaseInStructure*>(patched_infos[i].stage.pNext);
+                 p != nullptr; p = p->pNext) {
+                if (p->sType == VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO) {
+                    already_has_sg = true;
+                    break;
+                }
+            }
+            if (already_has_sg) continue;
+
+            sg_infos[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO;
+            sg_infos[i].pNext = const_cast<void*>(patched_infos[i].stage.pNext);
+            sg_infos[i].requiredSubgroupSize = 32;
+            patched_infos[i].stage.pNext = &sg_infos[i];
+            patched_infos[i].stage.flags &= ~VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT;
+            wave32_patched++;
+        }
+        if (wave32_patched > 0) {
+            effective_infos = patched_infos.data();
+        }
+    }
+
+    VkResult res = dev->CreateComputePipelines(device, pipelineCache, createInfoCount, effective_infos, pAllocator, pPipelines);
+    if (res != VK_SUCCESS && wave32_patched > 0) {
+        g_log.Log(0, "[amd_pt] WARNING: Wave32 compute pipeline creation returned %d; retrying untouched.", static_cast<int>(res));
+        res = dev->CreateComputePipelines(device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
+        wave32_patched = 0;
+    }
+    if (wave32_patched > 0) {
+        g_log.Log(1, "[amd_pt] Forced Wave32 on %u compute pipeline(s)", wave32_patched);
+    }
     if (res != VK_SUCCESS || !g_cfg.enabled || g_cfg.passthrough_mode) {
         return res;
     }
@@ -971,7 +1097,14 @@ VKAPI_ATTR void VKAPI_CALL Hook_vkCmdTraceRaysKHR(
         std::string sh;
         bool rq = false;
         LookupBoundPipeline(dev.get(), commandBuffer, true, &ph, &sh, &rq);
-        span = BeginGpuSpan(dev.get(), commandBuffer, PassKind::TraceRays, ph, sh, width, height, depth, 0);
+        // Split each distinct TraceRays dispatch (by raygen SBT offset & dimensions) so multi-pass RT pipelines show separately!
+        uint64_t rgen_addr = pRaygenShaderBindingTable ? pRaygenShaderBindingTable->deviceAddress : 0ULL;
+        uint64_t key_words[4] = { ph, rgen_addr & 0xFFFFULL, (static_cast<uint64_t>(width) << 32) | height, depth };
+        uint64_t split_hash = Fnv1a64(key_words, sizeof(key_words));
+        char tag[96];
+        std::snprintf(tag, sizeof(tag), "sbt=0x%04llx|dim=%ux%ux%u|",
+                      static_cast<unsigned long long>(rgen_addr & 0xFFFFULL), width, height, depth);
+        span = BeginGpuSpan(dev.get(), commandBuffer, PassKind::TraceRays, split_hash, std::string(tag) + sh, width, height, depth, 0);
     }
 
     dev->CmdTraceRaysKHR(commandBuffer, pRaygenShaderBindingTable, pMissShaderBindingTable,

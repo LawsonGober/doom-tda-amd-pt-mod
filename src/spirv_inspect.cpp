@@ -11,6 +11,7 @@ constexpr uint32_t kSpirvMagic = 0x07230203u;
 
 // Key SPIR-V opcodes
 constexpr uint16_t kOpEntryPoint = 15;
+constexpr uint16_t kOpExecutionMode = 16;
 constexpr uint16_t kOpCapability = 17;
 constexpr uint16_t kOpTraceRayKHR = 4445;
 constexpr uint16_t kOpTerminateRayKHR = 4449;
@@ -134,6 +135,14 @@ SpirvInfo InspectSpirv(const uint32_t* code, size_t code_size_bytes) {
                 }
                 break;
 
+            case kOpExecutionMode:
+                if (count >= 6 && code[pos + 2] == 17u) { // LocalSize
+                    info.local_size_x = code[pos + 3];
+                    info.local_size_y = code[pos + 4];
+                    info.local_size_z = code[pos + 5];
+                }
+                break;
+
             case kOpTraceRayKHR:
                 info.op_trace_ray_count++;
                 break;
@@ -153,6 +162,9 @@ SpirvInfo InspectSpirv(const uint32_t* code, size_t code_size_bytes) {
                 break;
 
             default:
+                if (opcode >= 333u && opcode <= 368u) {
+                    info.op_subgroup_count++;
+                }
                 break;
         }
 

@@ -10,6 +10,7 @@ set(VULKAN_HEADERS_INCLUDE "${CMAKE_SOURCE_DIR}/.toolchain/Vulkan-Headers/includ
 add_library(VkLayer_doom_tda_amd_pt SHARED
     src/config.cpp
     src/spirv_inspect.cpp
+    src/spirv_patch.cpp
     src/benchmark.cpp
     src/layer.cpp
     layer/layer.def
@@ -63,3 +64,16 @@ add_custom_command(TARGET VkLayer_doom_tda_amd_pt POST_BUILD
         "${CMAKE_SOURCE_DIR}/layer/VkLayer_doom_tda_amd_pt.json"
         "${CMAKE_SOURCE_DIR}/dist/VkLayer_doom_tda_amd_pt.json"
 )
+
+# Standalone offline SPIR-V patcher test harness (for spirv-val verification over real dumped shaders)
+add_executable(test_spirv_patcher
+    tools/test_spirv_patcher.cpp
+    src/config.cpp
+    src/spirv_inspect.cpp
+    src/spirv_patch.cpp
+)
+target_include_directories(test_spirv_patcher PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_compile_definitions(test_spirv_patcher PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_compile_options(test_spirv_patcher PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+target_link_options(test_spirv_patcher PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+

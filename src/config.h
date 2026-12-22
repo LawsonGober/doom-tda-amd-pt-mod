@@ -30,12 +30,18 @@ struct ModConfig {
     bool capture_screenshot = true;
     bool audio_feedback = true;
 
-    // [patches] (Phase 2 toggles)
-    bool force_wave32_rt = false;
-    bool force_wave32_compute = false;
-    float alpha_anyhit_cull_distance = 0.0f;
-    float glossy_roughness_cutoff = 1.0f;
-    uint32_t max_tlas_instances = 0;
+    // [patches] (Phase 2 modular AMD optimizations - all independent for controlled A/B tests)
+    // 0 = off, 1 = RayQuery compute shaders (subgroupOps==0), 2 = ALL compute shaders (subgroupOps==0)
+    int force_wave32_compute = 0;
+    // SPIR-V RayFlags / Tmax patches
+    bool rgen_force_opaque_bounces = false;
+    bool rgen_terminate_first_hit_translucent = false;
+    bool rgen_skip_translucent_rays = false;
+    float rgen_translucent_max_dist = 0.0f;
+    float rgen_bounce_max_dist = 0.0f;
+    int rgen_max_trace_calls = 0;
+    bool rchit_rq_force_opaque = false;
+    bool comp_rq_force_opaque = false;
 
     // Paths & metadata
     std::string config_path;

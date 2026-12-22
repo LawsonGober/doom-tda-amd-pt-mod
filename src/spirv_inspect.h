@@ -38,6 +38,10 @@ struct SpirvInfo {
     uint32_t op_ignore_intersection_count = 0;
     uint32_t op_terminate_ray_count = 0;
     uint32_t op_reorder_thread_count = 0;
+    uint32_t op_subgroup_count = 0;
+    uint32_t local_size_x = 0;
+    uint32_t local_size_y = 0;
+    uint32_t local_size_z = 0;
 
     std::string entry_point_name;
     std::string primary_stage_tag; // e.g., "rgen", "rchit", "rahit", "rmiss", "comp_rq", "comp", "gfx"

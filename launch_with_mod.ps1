@@ -1,5 +1,6 @@
 param(
     [string]$GameDir = "L:\DOOM - The Dark Ages",
+    [string]$Config = "",
     [string]$Label = "",
     [switch]$Passthrough,
     [switch]$NoDump
@@ -19,10 +20,19 @@ if (-not (Test-Path $exe)) {
     throw "Game executable not found: $exe"
 }
 
+$cfgPath = if ($Config -ne "") {
+    if (Test-Path $Config) { (Resolve-Path $Config).Path } else { Join-Path $root $Config }
+} else {
+    Join-Path $root "amd_pt_mod.ini"
+}
+if (-not (Test-Path $cfgPath)) {
+    throw "Config file not found: $cfgPath"
+}
+
 # Set Vulkan layer loader env vars ONLY for this launched child process (zero system or game folder changes)
 $env:VK_ADD_LAYER_PATH = $dist
 $env:VK_INSTANCE_LAYERS = "VK_LAYER_DOOMTDA_AMD_PT"
-$env:AMD_PT_MOD_CONFIG = Join-Path $root "amd_pt_mod.ini"
+$env:AMD_PT_MOD_CONFIG = $cfgPath
 $env:AMD_PT_MOD_OUT    = $root
 
 if ($Label -ne "") {
