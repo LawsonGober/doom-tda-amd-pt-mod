@@ -150,6 +150,7 @@ ModConfig LoadConfig() {
                 if (key == "enabled") cfg.enabled = ParseBool(val);
                 else if (key == "passthrough_mode") cfg.passthrough_mode = ParseBool(val);
                 else if (key == "log_level") cfg.log_level = ParseInt(val, cfg.log_level);
+                else if (key == "startup_beep") cfg.startup_beep = ParseBool(val);
             } else if (section == "dumper") {
                 if (key == "dump_rt_shaders") cfg.dump_rt_shaders = ParseBool(val);
                 else if (key == "dump_all_compute_shaders") cfg.dump_all_compute_shaders = ParseBool(val);

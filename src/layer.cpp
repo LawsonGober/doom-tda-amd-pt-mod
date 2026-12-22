@@ -20,6 +20,7 @@
 #include <shared_mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -213,6 +214,26 @@ struct DeviceData {
     std::shared_mutex cmd_mu;
     std::unordered_map<VkCommandPool, uint32_t> cmd_pool_qf;
     std::unordered_map<VkCommandBuffer, CmdBufState> cmd_bufs;
+
+    std::atomic<uint32_t> patched_shader_count{0};
+    std::atomic<uint32_t> wave32_pipeline_count{0};
+
+    void WriteActivationStatus(const char* event_tag) {
+        std::filesystem::path p = std::filesystem::path(g_cfg.output_dir) / "logs" / "last_activation.txt";
+        std::error_code ec;
+        std::filesystem::create_directories(p.parent_path(), ec);
+        std::ofstream out(p, std::ios::out | std::ios::trunc);
+        if (!out.is_open()) return;
+        out << "STATUS=ACTIVE\n"
+            << "EVENT=" << event_tag << "\n"
+            << "PROCESS=" << g_cfg.host_process_name << "\n"
+            << "GPU=" << props.deviceName << "\n"
+            << "PRESET_LABEL=" << g_cfg.label << "\n"
+            << "CONFIG_FILE=" << g_cfg.config_path << "\n"
+            << "CONFIG_HASH=" << g_cfg.config_hash << "\n"
+            << "PATCHED_RT_SHADERS=" << patched_shader_count.load() << "\n"
+            << "WAVE32_COMPUTE_PIPELINES=" << wave32_pipeline_count.load() << "\n";
+    }
 
     void FlushDumpCsvs() {
         std::shared_lock<std::shared_mutex> lk(res_mu);
@@ -568,6 +589,20 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateDevice(
               dev->supports_wave32_compute ? 1 : 0,
               dev->device_has_subgroup_size_control ? 1 : 0,
               dev->required_subgroup_stages);
+
+    if (g_cfg.enabled && !g_cfg.passthrough_mode) {
+        dev->WriteActivationStatus("DEVICE_CREATED");
+        if (g_cfg.startup_beep) {
+            static std::atomic<bool> beeped{false};
+            if (!beeped.exchange(true)) {
+                std::thread([]() {
+                    Beep(660, 60);
+                    Sleep(40);
+                    Beep(990, 90);
+                }).detach();
+            }
+        }
+    }
     return VK_SUCCESS;
 }
 
@@ -643,6 +678,7 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateShaderModule(
     }
 
     if (pstats.modified) {
+        dev->patched_shader_count.fetch_add(1, std::memory_order_relaxed);
         g_log.Log(1, "[amd_pt] Patched %s_%s: opaque=%u firstHit=%u skipTransl=%u clampTmax=%u skipBounce=%u rqFlags=%u",
                   info.primary_stage_tag.c_str(), info.hash_hex.c_str(),
                   pstats.trace_rays_opaque_patched, pstats.trace_rays_firsthit_patched,
@@ -748,6 +784,7 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateRayTracingPipelinesKHR(
         }
     }
 
+    dev->WriteActivationStatus("RT_PIPELINE_PATCHED");
     return res;
 }
 
@@ -822,6 +859,7 @@ VKAPI_ATTR VkResult VKAPI_CALL Hook_vkCreateComputePipelines(
         wave32_patched = 0;
     }
     if (wave32_patched > 0) {
+        dev->wave32_pipeline_count.fetch_add(wave32_patched, std::memory_order_relaxed);
         g_log.Log(1, "[amd_pt] Forced Wave32 on %u compute pipeline(s)", wave32_patched);
     }
     if (res != VK_SUCCESS || !g_cfg.enabled || g_cfg.passthrough_mode) {

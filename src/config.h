@@ -10,6 +10,8 @@ struct ModConfig {
     bool enabled = true;
     bool passthrough_mode = false;
     int log_level = 1;
+    // Play a quick ascending 2-tone chime on launch to confirm the mod activated (set 0 to silence)
+    bool startup_beep = true;
 
     // [dumper]
     bool dump_rt_shaders = true;
