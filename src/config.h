@@ -58,6 +58,8 @@ struct ModConfig {
     std::string output_dir;
     std::string raw_ini;
     std::string config_hash;
+    std::string host_process_name;
+    bool target_process_matched = false;
 };
 
 ModConfig LoadConfig();

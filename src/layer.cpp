@@ -76,8 +76,12 @@ std::once_flag g_init_once;
 void EnsureGlobalInit() {
     std::call_once(g_init_once, []() {
         g_cfg = LoadConfig();
+        if (!g_cfg.target_process_matched) {
+            return; // Silent zero-overhead bypass for all non-DOOM Vulkan apps
+        }
         g_log.Init(g_cfg.output_dir, g_cfg.log_level);
-        g_log.Log(1, "[amd_pt] Layer initialized. enabled=%d passthrough=%d config=%s out=%s",
+        g_log.Log(1, "[amd_pt] Layer initialized for '%s'. enabled=%d passthrough=%d config=%s out=%s",
+                  g_cfg.host_process_name.c_str(),
                   g_cfg.enabled ? 1 : 0, g_cfg.passthrough_mode ? 1 : 0,
                   g_cfg.config_path.c_str(), g_cfg.output_dir.c_str());
     });
@@ -1415,6 +1419,14 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, co
 
     PFN_vkVoidFunction next_fn = dev->next_gdpa(device, pName);
     if (!next_fn) return nullptr; // Never claim support for an extension the driver doesn't implement!
+
+    // For non-DOOM processes (or when disabled), only hook vkDestroyDevice for clean teardown -> 0% overhead
+    if (!amdpt::g_cfg.enabled) {
+        if (std::strcmp(pName, "vkDestroyDevice") == 0) {
+            return reinterpret_cast<PFN_vkVoidFunction>(amdpt::Hook_vkDestroyDevice);
+        }
+        return next_fn;
+    }
 
 #define INTERCEPT(name) \
     if (std::strcmp(pName, #name) == 0) return reinterpret_cast<PFN_vkVoidFunction>(amdpt::Hook_##name)

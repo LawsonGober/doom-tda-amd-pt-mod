@@ -90,6 +90,22 @@ std::string Hex64(uint64_t value) {
 ModConfig LoadConfig() {
     ModConfig cfg;
 
+    // Identify host process so implicit layer ONLY activates for DOOMTheDarkAges.exe
+    char exe_path[MAX_PATH] = {};
+    DWORD exe_len = GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
+    if (exe_len > 0 && exe_len < MAX_PATH) {
+        cfg.host_process_name = std::filesystem::path(exe_path).filename().string();
+    }
+    std::string host_lower = ToLower(cfg.host_process_name);
+    std::string force_env = GetEnvString("AMD_PT_MOD_FORCE_ENABLE");
+    bool force_enable = (!force_env.empty() && ParseBool(force_env));
+    cfg.target_process_matched = (host_lower == "doomthedarkages.exe") || force_enable;
+    if (!cfg.target_process_matched) {
+        cfg.enabled = false;
+        cfg.passthrough_mode = true;
+        return cfg;
+    }
+
     std::string dll_dir = GetDllDirectory();
     std::filesystem::path default_root = std::filesystem::path(dll_dir).parent_path();
 
