@@ -10,6 +10,7 @@ dist/*.pdb
 # Runtime outputs & dumps
 dumps/
 benchmarks/
+backups/
 logs/
 *.log
 *.spv
